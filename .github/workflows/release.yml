@@ -1,0 +1,77 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+      - name: Build
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$GITHUB_WORKSPACE=/src"
+          cargo build --release --locked --target "$TARGET"
+      - name: Package
+        run: |
+          mkdir dist
+          out="dist/vibe-term-public-${{ matrix.arch }}-linux"
+          cp "target/$TARGET/release/vibe-term" "$out"
+          strip "$out"
+          file "$out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*
+      - name: Test (reported, does not block the release)
+        continue-on-error: true
+        run: cargo test --release --locked --target "$TARGET"
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp LICENSE dist/LICENSE
+          (cd dist && sha256sum vibe-term-public-* > SHA256SUMS)
+          cat > notes.md <<'EOF'
+          Pre-release of vibe-term-public. Static Linux binaries (musl), stripped. Source: this tag, AGPL-3.0-or-later.
+
+          Known limitations:
+          - Secret redaction covers the screen and the .cast recording only. Output returned by `read`, `exec` and other socket reads is NOT redacted.
+          - Redaction only matches known secret shapes and the literals you supply.
+          - The session directory is under /tmp and the socket does not check the peer user. Use on single-user machines or inside a VM.
+          - The program uses the same /tmp/vibe-term-<name> session paths as other vibe-term builds. Do not run it beside another vibe-term on the same host.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --prerelease --verify-tag --title "vibe-term-public $GITHUB_REF_NAME" --notes-file notes.md
