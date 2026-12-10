@@ -15,17 +15,32 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: x86_64
+            os: linux
+            triple: unknown-linux-musl
           - runner: ubuntu-24.04-arm
             arch: aarch64
+            os: linux
+            triple: unknown-linux-musl
+          - runner: macos-15
+            arch: aarch64
+            os: macos
+            triple: apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            os: macos
+            triple: apple-darwin
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     env:
-      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      TARGET: ${{ matrix.arch }}-${{ matrix.triple }}
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+          fi
           rustup toolchain install stable --profile minimal --target "$TARGET"
           rustup default stable
       - name: Build
@@ -35,16 +50,18 @@ jobs:
       - name: Package
         run: |
           mkdir dist
-          out="dist/vibe-term-public-${{ matrix.arch }}-linux"
+          out="dist/vibe-term-public-${{ matrix.arch }}-${{ matrix.os }}"
           cp "target/$TARGET/release/vibe-term" "$out"
           strip "$out"
+          if [ "$RUNNER_OS" = macOS ]; then codesign --force --sign - "$out"; fi
           file "$out"
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.arch }}
+          name: dist-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/*
       - name: Test (reported, does not block the release)
         continue-on-error: true
+        timeout-minutes: 10
         run: cargo test --release --locked --target "$TARGET"
 
   release:
@@ -66,9 +83,11 @@ jobs:
           cp LICENSE dist/LICENSE
           (cd dist && sha256sum vibe-term-public-* > SHA256SUMS)
           cat > notes.md <<'EOF'
-          Pre-release of vibe-term-public. Static Linux binaries (musl), stripped. Source: this tag, AGPL-3.0-or-later.
+          Pre-release of vibe-term-public. Stripped binaries: static Linux (musl) and macOS (Apple silicon and Intel). Source: this tag, AGPL-3.0-or-later.
 
           Known limitations:
+          - macOS binaries are ad-hoc signed, not notarized. After download run `xattr -d com.apple.quarantine <file>` and `chmod +x <file>`.
+          - Per-pane CPU and memory figures are Linux only.
           - Secret redaction covers the screen and the .cast recording only. Output returned by `read`, `exec` and other socket reads is NOT redacted.
           - Redaction only matches known secret shapes and the literals you supply.
           - The session directory is under /tmp and the socket does not check the peer user. Use on single-user machines or inside a VM.
